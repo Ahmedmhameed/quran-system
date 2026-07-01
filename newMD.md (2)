@@ -1,0 +1,569 @@
+Creating **API Resources** is one of the most important steps in building a professional Laravel API. Many beginners skip them and return models directly, but almost every production Laravel API uses Resources.
+
+Let's go through **what they are, why they exist, when to use them, and how to use them**.
+
+---
+
+# What are API Resources?
+
+An API Resource is a **transformer**.
+
+Its job is to convert an Eloquent model into the exact JSON structure you want to expose.
+
+Think of it as:
+
+```text
+Database
+     ↓
+Eloquent Model
+     ↓
+API Resource
+     ↓
+JSON Response
+```
+
+Instead of returning the model directly:
+
+```php
+return User::find(1);
+```
+
+You return:
+
+```php
+return new UserResource(User::find(1));
+```
+
+The resource decides:
+
+* which fields are visible
+* what names they have
+* which relationships are included
+* how dates are formatted
+* whether to hide internal information
+
+---
+
+# Why do we need them?
+
+Suppose your database looks like this.
+
+```text
+users
+-------
+id
+name
+email
+password
+remember_token
+created_at
+updated_at
+```
+
+If you simply do:
+
+```php
+return User::first();
+```
+
+Laravel may expose fields you don't want (unless hidden), and you're tightly coupling your API to your database schema.
+
+Example response:
+
+```json
+{
+    "id": 1,
+    "name": "Ahmed",
+    "email": "ahmed@example.com",
+    "created_at": "...",
+    "updated_at": "..."
+}
+```
+
+Now imagine later you rename a column.
+
+```
+name
+```
+
+to
+
+```
+full_name
+```
+
+Every frontend breaks.
+
+---
+
+With a Resource:
+
+```php
+public function toArray($request): array
+{
+    return [
+        'id' => $this->id,
+        'name' => $this->name,
+    ];
+}
+```
+
+The frontend still receives:
+
+```json
+{
+    "id": 1,
+    "name": "Ahmed"
+}
+```
+
+even if your database changes.
+
+Your API becomes **stable**.
+
+---
+
+# Resources separate concerns
+
+Without Resources
+
+```text
+Controller
+
+↓
+
+Database Model
+
+↓
+
+JSON
+```
+
+The controller decides everything.
+
+---
+
+With Resources
+
+```text
+Controller
+
+↓
+
+Model
+
+↓
+
+Resource
+
+↓
+
+JSON
+```
+
+Now each class has one responsibility.
+
+Model
+
+↓
+
+Database logic
+
+Controller
+
+↓
+
+Handle request
+
+Resource
+
+↓
+
+Prepare API response
+
+---
+
+# Creating one
+
+Laravel makes it easy.
+
+```bash
+php artisan make:resource UserResource
+```
+
+Creates
+
+```text
+app/
+└── Http/
+    └── Resources/
+        UserResource.php
+```
+
+---
+
+# Basic Resource
+
+```php
+class UserResource extends JsonResource
+{
+    public function toArray($request): array
+    {
+        return [
+            'id' => $this->id,
+            'name' => $this->name,
+            'email' => $this->email,
+        ];
+    }
+}
+```
+
+Controller
+
+```php
+return new UserResource($user);
+```
+
+Response
+
+```json
+{
+    "id":1,
+    "name":"Ahmed",
+    "email":"ahmed@example.com"
+}
+```
+
+---
+
+# Returning collections
+
+Instead of
+
+```php
+return User::all();
+```
+
+do
+
+```php
+return UserResource::collection(User::all());
+```
+
+Laravel transforms every model.
+
+Output
+
+```json
+[
+    {
+        "id":1,
+        "name":"Ahmed"
+    },
+    {
+        "id":2,
+        "name":"Ali"
+    }
+]
+```
+
+---
+
+# Nested Resources
+
+Suppose
+
+```
+Circle
+    ↓
+Students
+```
+
+Without Resources
+
+```php
+return Circle::with('students')->find(1);
+```
+
+Huge messy JSON.
+
+---
+
+Instead
+
+```php
+class CircleResource extends JsonResource
+{
+    public function toArray($request): array
+    {
+        return [
+            'id' => $this->id,
+            'name' => $this->name,
+
+            'teacher' => new UserResource($this->whenLoaded('teacher')),
+
+            'students' => UserResource::collection(
+                $this->whenLoaded('students')
+            ),
+        ];
+    }
+}
+```
+
+Controller
+
+```php
+return new CircleResource(
+    Circle::with([
+        'teacher',
+        'students'
+    ])->find($id)
+);
+```
+
+Beautiful output
+
+```json
+{
+    "id":1,
+    "name":"Evening Circle",
+
+    "teacher":{
+        "id":4,
+        "name":"Omar"
+    },
+
+    "students":[
+        {
+            "id":8,
+            "name":"Ahmed"
+        },
+        {
+            "id":12,
+            "name":"Ali"
+        }
+    ]
+}
+```
+
+---
+
+# Why `whenLoaded()`?
+
+Imagine
+
+```php
+Circle::find(1)
+```
+
+No teacher loaded.
+
+Without
+
+```php
+whenLoaded()
+```
+
+Laravel performs extra queries.
+
+With
+
+```php
+'teacher' => new UserResource(
+    $this->whenLoaded('teacher')
+)
+```
+
+The teacher is only returned if already eager-loaded.
+
+This prevents **N+1 queries**.
+
+---
+
+# Formatting values
+
+Database
+
+```
+attendance = 1
+```
+
+API
+
+```json
+{
+    "attendance": true
+}
+```
+
+Resource
+
+```php
+'attendance' => (bool) $this->attendance
+```
+
+---
+
+Dates
+
+Database
+
+```
+2026-06-30 15:21:55
+```
+
+Resource
+
+```php
+'created_at' => $this->created_at->toDateString()
+```
+
+Output
+
+```json
+{
+    "created_at":"2026-06-30"
+}
+```
+
+---
+
+Enums
+
+Instead of
+
+```json
+{
+    "status":"approved"
+}
+```
+
+You can return
+
+```php
+'status' => [
+    'value' => $this->status->value,
+    'label' => $this->status->label(),
+]
+```
+
+Output
+
+```json
+{
+    "status":{
+        "value":"approved",
+        "label":"Approved"
+    }
+}
+```
+
+---
+
+# Conditional fields
+
+Admins see email.
+
+Students don't.
+
+```php
+'email' => $this->when(
+    auth()->user()->isAdmin(),
+    $this->email
+)
+```
+
+---
+
+# Resource Collections
+
+Instead of
+
+```php
+UserResource::collection(...)
+```
+
+You can create
+
+```bash
+php artisan make:resource UserCollection
+```
+
+Useful when adding metadata.
+
+Example
+
+```json
+{
+    "data":[...],
+
+    "meta":{
+        "count":25
+    }
+}
+```
+
+Usually not necessary unless you want custom collection responses.
+
+---
+
+# Where they fit in your Quran System
+
+I would create one Resource for every major model.
+
+```text
+app/
+└── Http/
+    └── Resources/
+        UserResource.php
+        CircleResource.php
+        ProgressLogResource.php
+        ExamResource.php
+        ExamRequestResource.php
+        ComplaintResource.php
+        TajweedCourseResource.php
+        FinancialTransactionResource.php
+```
+
+Each resource should expose only what the client needs. For example:
+
+* `UserResource` → basic profile information (avoid exposing internal fields like passwords or remember tokens).
+* `CircleResource` → circle details plus optional `teacher` and `students`.
+* `ProgressLogResource` → progress data plus optional `student`, `teacher`, and `circle`.
+* `ExamResource` → exam information plus optional `student` and `examiner`.
+
+---
+
+# Best practices
+
+* **Always return Resources from your API controllers**, never raw Eloquent models.
+* Use `Resource::collection()` for lists.
+* Use `whenLoaded()` for relationships.
+* Keep database structure hidden from API consumers.
+* Use Resources to format dates, enums, and computed attributes consistently.
+* Avoid putting business logic inside Resources—they should only transform data.
+
+---
+
+## Why this step comes before controllers
+
+The development flow I recommend is:
+
+```text
+Database
+    ↓
+Models
+    ↓
+Relationships
+    ↓
+Resources
+    ↓
+Form Requests (Validation)
+    ↓
+Controllers
+    ↓
+Routes
+```
+
+By creating Resources before writing controller actions, you establish a consistent response format from the beginning. Then every controller simply focuses on retrieving data and returning the appropriate Resource, which keeps your controllers small, predictable, and easy to maintain.
+
